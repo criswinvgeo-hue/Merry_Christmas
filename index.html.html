@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D ASCII Christmas tree by criswin</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+<link rel="icon" href="data:,">
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{height:100%;overflow:hidden;background:#000}
+body{display:grid;place-items:center;font-family:ui-monospace,"SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace}
+#stage{position:fixed;inset:0;container-type:size;overflow:hidden;background:#070a10;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}
+#scene{position:absolute;inset:0}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+#glow{filter:blur(1.1cqmin);opacity:.55;mix-blend-mode:screen}
+#hud{position:absolute;left:2.2cqmin;bottom:calc(1.2cqmin + env(safe-area-inset-bottom,0px));font-size:max(1.75cqmin,11px);line-height:1.6;color:#5d6677;white-space:pre}
+#handle{color:#aab4c4}
+#stage{touch-action:none;cursor:grab}
+#stage:active{cursor:grabbing}
+.side{position:fixed;right:14px;top:50%;transform:translateY(-50%);writing-mode:vertical-rl;pointer-events:none;
+  font-size:13px;letter-spacing:.3em;color:#ffc44d;text-shadow:1px 1px 0 #a8741c,2px 2px 0 #6b4710,3px 3px 0 #2e1f08,0 0 12px #ffc44d66}
+.links{position:fixed;right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));display:flex;gap:10px}
+.links a{width:40px;height:40px;display:grid;place-items:center;border-radius:50%;color:#dfe6f3;font-size:19px;
+  background:#141b29;border:1px solid #2b364c;box-shadow:0 4px 0 #05070b;transition:transform .15s,color .15s}
+.links a:hover,.links a:focus-visible{color:#ffc44d;transform:translateY(-2px);outline:2px solid #ffc44d}
+</style>
+</head>
+<body>
+<main id="stage" aria-label="Animated text Christmas tree. Press Space to pause, Drag to spin, tap or press R to restart.">
+  <div id="scene">
+    <canvas id="tree"></canvas><canvas id="glow"></canvas>
+    <div id="hud"></div>
+  </div>
+</main>
+<div class="side">created by criswin</div>
+<!-- replace YOUR-USERNAME with your own profile names -->
+<nav class="links" aria-label="criswin on social media">
+  <a href="https://github.com/YOUR-USERNAME" target="_blank" rel="noopener" aria-label="GitHub" title="GitHub"><i class="fa-brands fa-github"></i></a>
+  <a href="https://www.linkedin.com/in/YOUR-USERNAME" target="_blank" rel="noopener" aria-label="LinkedIn" title="LinkedIn"><i class="fa-brands fa-linkedin-in"></i></a>
+  <a href="https://www.instagram.com/YOUR-USERNAME" target="_blank" rel="noopener" aria-label="Instagram" title="Instagram"><i class="fa-brands fa-instagram"></i></a>
+</nav>
+<script id="src">
+// ===== make it yours =====
+const MESSAGE = "MERRY CHRISTMAS AND HAPPY NEW YEAR";
+const HANDLE = "created by criswin";
+const COLS = 88;          // characters across the screen
+const SPIN = 0.32;        // radians per second
+const DURATION = 18;      // seconds until the build is finished
+const RAMP = '.-~^"+*=vxo%&W#@';   // dark to bright
+const Y0 = 0.13, Y1 = 1.0;         // bottom and top of the foliage
+
+// ===== timings (seconds) =====
+const T_TREE = [0.5, 6.0];
+const T_GARLAND = [5.6, 8.2];
+const T_BALLS = [6.6, 9.4];
+const T_LIGHTS = [8.2, 10.4];
+const T_GIFTS = [8.8, 11.6];
+const T_STAR = 11.6;
+const T_MSG = 13.0;
+
+// ===== colours =====
+const GREEN = [0.16, 0.66, 0.22], TRUNK = [0.42, 0.27, 0.14];
+const GOLD = [1.0, 0.77, 0.30], RED = [0.93, 0.13, 0.16];
+const SILVER = [0.86, 0.9, 0.96], BLUE = [0.22, 0.36, 0.95];
+const WHITE = [1, 1, 1], BRIGHT = [0.3, 1, 0.4];
+const WARM = [[1, 0.86, 0.5], [1, 0.62, 0.3], [1, 0.95, 0.8], [1, 0.45, 0.4]];
+
+// ===== small helpers =====
+const TAU = Math.PI * 2;
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const span = (w) => w[1] - w[0];
+
+// seeded random, so the tree is the same on every load
+function seeded(seed) {
+  return function () {
+    seed = (seed + 0x6D2B79F5) | 0;
+    let a = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    a ^= a + Math.imul(a ^ (a >>> 7), 61 | a);
+    return ((a ^ (a >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rand = seeded(7);
+
+function backOut(p) {
+  p = clamp(p) - 1;
+  return 1 + p * p * (2.7 * p + 1.7);
+}
+
+function bounce(p) {
+  const n = 7.5625, d = 2.75;
+  if (p < 1 / d) return n * p * p;
+  if (p < 2 / d) return n * (p -= 1.5 / d) * p + 0.75;
+  if (p < 2.5 / d) return n * (p -= 2.25 / d) * p + 0.9375;
+  return n * (p -= 2.625 / d) * p + 0.984375;
+}
+
+// the silhouette: a cone with five scalloped tiers
+function envelope(y) {
+  const u = clamp((y - Y0) / (Y1 - Y0));
+  return 0.40 * Math.pow(1 - u, 0.92) * (0.84 + 0.16 * (1 - (u * 5) % 1)) + 0.012;
+}
+
+// ===== the scene, in build order =====
+const points = [], flakes = [];
+// kinds
+const PLAIN = 0, BRANCH = 1, GARLAND = 2, BALL = 3, LIGHT = 4, GIFT = 5;
+
+function add(kind, c, o, n, col, birth) {
+  const len = Math.hypot(n[0], n[1], n[2]) || 1;
+  points.push({
+    kind, col, birth, phase: rand(),
+    x: c[0], y: c[1], z: c[2],
+    ox: o[0], oy: o[1], oz: o[2],
+    nx: n[0] / len, ny: n[1] / len, nz: n[2] / len
+  });
+}
+
+// a point on a ring around the trunk
+const ring = (r, a, y) => [r * Math.cos(a), y, r * Math.sin(a)];
+const NONE = [0, 0, 0];
+const shade = (c, s) => c.map((v) => clamp(v * s));
+
+function buildScene() {
+  // 1. snow (the ground is scattered when the grid is built)
+  for (let i = 0; i < 230; i++) {
+    flakes.push({ x: rand(), y: rand(), v: 0.025 + rand() * 0.05, p: rand() * TAU });
+  }
+
+  // 2. trunk with striped bark
+  for (let i = 0; i < 1200; i++) {
+    const a = rand() * TAU, y = rand() * (Y0 + 0.06);
+    const bark = shade(TRUNK, Math.sin(a * 11) > 0 ? 1.15 : 0.7);
+    add(PLAIN, ring(0.045, a, y), NONE, ring(1, a, 0.1), bark, 0.2 + y * 1.5);
+  }
+
+  // 3. branches, growing from bottom to top
+  for (let i = 0; i < 13000; i++) {
+    const u = Math.pow(rand(), 1.45), a = rand() * TAU;
+    const y = Y0 + u * (Y1 - Y0);
+    const r = envelope(y) * (1 - 0.45 * Math.pow(rand(), 2.2));
+    const n = ring(1, a + (rand() - 0.5), 0.35 + rand() * 0.5);
+    const col = shade(GREEN, 0.65 + rand() * 0.7);
+    add(BRANCH, ring(r, a, y), NONE, n, col, T_TREE[0] + u * span(T_TREE));
+  }
+  // dark inner cone, so nothing shows through
+  for (let i = 0; i < 5000; i++) {
+    const u = 1 - Math.sqrt(rand()), a = rand() * TAU;
+    const y = Y0 + u * (Y1 - Y0);
+    add(PLAIN, ring(envelope(y) * 0.55, a, y), NONE, ring(1, a, 0.4),
+      [0.05, 0.26, 0.09], T_TREE[0] + u * span(T_TREE));
+  }
+
+  // 4. garland: 3.6 turns, drawn from the top down
+  for (let i = 0; i < 2600; i++) {
+    const s = i / 2600, a = s * 3.6 * TAU;
+    const u = 0.94 - 0.9 * s;
+    const y = Y0 + u * (Y1 - Y0) - 0.03 * Math.abs(Math.sin(a * 2.5));
+    const r = envelope(y) + 0.014;
+    add(GARLAND, ring(r, a, y + (rand() - 0.5) * 0.008), NONE,
+      ring(1, a, 0.4), GOLD, T_GARLAND[0] + s * span(T_GARLAND));
+  }
+
+  // 5. baubles, spaced by the golden angle
+  for (let i = 0; i < 34; i++) {
+    const u = 0.04 + 0.86 * (i + 0.5) / 34, a = i * 2.39996;
+    const y = Y0 + u * (Y1 - Y0);
+    const c = ring(envelope(y) + 0.012, a, y);
+    const size = 0.032 * (1 - 0.4 * u);
+    const col = i % 5 === 4 ? SILVER : i % 3 === 1 ? GOLD : RED;
+    const birth = T_BALLS[0] + rand() * (span(T_BALLS) - 0.45);
+    for (let j = 0; j < 70; j++) {
+      const h = 1 - 2 * (j + 0.5) / 70;
+      const d = ring(Math.sqrt(1 - h * h), j * 2.39996, h);
+      add(BALL, c, shade3(d, size), d, col, birth);
+    }
+  }
+
+  // 6. fairy lights just outside the branch tips
+  for (let i = 0; i < 170; i++) {
+    const u = Math.pow(rand(), 1.3) * 0.95, a = rand() * TAU;
+    const y = Y0 + u * (Y1 - Y0);
+    add(LIGHT, ring(envelope(y) + 0.022, a, y), NONE, ring(1, a, 0.3),
+      WARM[i % 4], T_LIGHTS[0] + rand() * span(T_LIGHTS));
+    points[points.length - 1].ch = "o@*"[i % 3];
+  }
+
+  // 7. five presents that fall and bounce
+  const wraps = [[RED, GOLD], [SILVER, RED], [RED, WHITE], [BLUE, GOLD], [RED, GOLD]];
+  wraps.forEach(([body, ribbon], i) => {
+    const a = i * TAU / 5 + 0.5;
+    const w = 0.055 + rand() * 0.02, h = 0.08 + rand() * 0.05;
+    const c = ring(0.45, a, h / 2);
+    const birth = T_GIFTS[0] + i * (span(T_GIFTS) - 0.9) / 4;
+    // turn a box-local vector to face outwards
+    const turn = (x, y, z) => [
+      x * Math.cos(a) - z * Math.sin(a), y, x * Math.sin(a) + z * Math.cos(a)];
+    for (let j = 0; j < 900; j++) {
+      const face = j % 5, p = rand() * 2 - 1, q = rand() * 2 - 1;
+      let o, n, tie = Math.abs(p) < 0.2;
+      if (face === 4) {
+        o = [p * w, h / 2, q * w];
+        n = [0, 1, 0];
+        tie = tie || Math.abs(q) < 0.2;
+      } else {
+        const side = face < 2 ? 1 : -1;
+        o = face % 2 ? [side * w, q * h / 2, p * w] : [p * w, q * h / 2, side * w];
+        n = face % 2 ? [side, 0, 0] : [0, 0, side];
+      }
+      add(GIFT, c, turn(...o), turn(...n), tie ? ribbon : body, birth);
+    }
+  });
+  // 8 and 9. the star and the greeting are drawn straight onto the grid
+}
+const shade3 = (v, s) => [v[0] * s, v[1] * s, v[2] * s];
+
+// ===== the character grid =====
+const $ = (id) => document.getElementById(id);
+const stage = $("stage"), cv = $("tree"), glow = $("glow");
+const ctx = cv.getContext("2d"), gtx = glow.getContext("2d");
+let W, H, S, GY, NC, CW, CH, ROWS, depth, chars, cols, ground;
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  W = cv.width = Math.max(1, Math.round(cv.clientWidth * dpr));
+  H = cv.height = Math.max(1, Math.round(cv.clientHeight * dpr));
+  glow.width = Math.ceil(W / 4);
+  glow.height = Math.ceil(H / 4);
+  S = Math.min(H, W * 1.14);      // size of the tree
+  GY = H / 2 + S * 0.32;          // where it stands
+  CW = Math.min(W, S) / COLS;
+  if (S < H) CW = W / COLS;
+  NC = Math.ceil(W / CW);
+  CH = CW * 1.5;
+  ROWS = Math.ceil(H / CH);
+  depth = new Float32Array(NC * ROWS);
+  chars = new Array(NC * ROWS);
+  cols = new Array(NC * ROWS);
+  // ground: denser towards the bottom
+  const r = seeded(11);
+  ground = [];
+  for (let row = Math.floor((GY - S * 0.06) / CH); row < ROWS; row++) {
+    const f = clamp((row * CH - GY + S * 0.06) / (S * 0.24));
+    for (let col = 0; col < NC; col++) {
+      if (r() < 0.05 + 0.3 * f) ground.push([col, row, r() < 0.6 ? "." : "-"]);
+    }
+  }
+}
+
+const rgb = (c, s = 1) =>
+  "rgb(" + c.map((v) => (clamp(v * s) * 255) & 252).join(",") + ")";
+
+function put(col, row, ch, colour) {
+  if (col < 0 || row < 0 || col >= NC || row >= ROWS) return;
+  const i = row * NC + col;
+  chars[i] = ch;
+  cols[i] = colour;
+}
+
+// ===== drawing one frame =====
+let lit = 0, letters = 0, yaw = 0;
+
+function render(t) {
+  depth.fill(-1e9);
+  chars.fill("");
+
+  // ground sits behind everything
+  const dim = rgb([0.27, 0.34, 0.48], clamp(t / 1.2));
+  for (const [c, r, ch] of ground) put(c, r, ch, dim);
+
+  const angle = t * SPIN + yaw;
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  const tc = Math.cos(0.14), ts = Math.sin(0.14);
+  lit = 0;
+
+  for (const p of points) {
+    const age = t - p.birth;
+    if (age < 0) continue;
+    let s = 1, drop = 0;
+    if (p.kind === BALL) s = backOut(age / 0.45);
+    if (p.kind === GIFT) drop = 0.8 * (1 - bounce(clamp(age / 0.9)));
+    if (p.kind === LIGHT) lit++;
+
+    // spin, tilt, perspective
+    const x = p.x + p.ox * s, y = p.y + p.oy * s + drop, z = p.z + p.oz * s;
+    const rx = x * cos + z * sin, rz = z * cos - x * sin;
+    const ty = y * tc - rz * ts, d = y * ts + rz * tc;
+    const zoom = S * 0.68 / (1 - d * 0.22);
+    const col = Math.floor((W * 0.5 + rx * zoom) / CW);
+    const row = Math.floor((GY - ty * zoom) / CH);
+    if (col < 0 || row < 0 || col >= NC || row >= ROWS) continue;
+
+    // depth buffer; lights always win their cell
+    const i = row * NC + col;
+    const near = p.kind === LIGHT ? d + 10 : d;
+    if (near <= depth[i]) continue;
+    depth[i] = near;
+
+    const nx = p.nx * cos + p.nz * sin, nz = p.nz * cos - p.nx * sin;
+    const lum = clamp(0.34 + 0.5 * (-0.45 * nx + 0.55 * p.ny + 0.7 * nz)
+      + 0.3 * (p.phase - 0.5));
+    let ch = RAMP[Math.floor(lum * (RAMP.length - 1))];
+    let colour = rgb(p.col, 0.42 + 0.58 * lum);
+
+    if (p.kind === BRANCH && age < 0.3) {          // white growth front
+      ch = "#";
+      colour = rgb(WHITE);
+    } else if (p.kind === GARLAND) {
+      colour = rgb(p.col, 0.75 + 0.3 * Math.sin(t * 4 + p.phase * TAU));
+    } else if (p.kind === LIGHT) {
+      ch = p.ch;
+      colour = rgb(p.col, 0.75 + 0.25 * Math.sin(t * (2 + p.phase * 3) + p.phase * TAU));
+    }
+    chars[i] = ch;
+    cols[i] = colour;
+  }
+
+  drawSnow(t, cos, sin, tc, ts);
+  if (t >= T_STAR) drawStar(t);
+  if (t >= T_MSG) drawMessage(t);
+  paint();
+}
+
+// snow falls through a 3D cylinder that spins with the tree
+function drawSnow(t, cos, sin, tc, ts) {
+  const top = GY / (S * 0.68);                       // world height of the screen top
+  const reach = clamp(W / (S * 1.36), 0.8, 1.8);     // radius of the snowfall
+  flakes.forEach((f, i) => {
+    for (let k = 0; k < 3; k++) {
+      const a = f.x * TAU + k * 2.094 + Math.sin(t * 0.8 + f.p) * 0.12;
+      const r = (0.2 + 0.8 * Math.sqrt((f.p / TAU + k * 0.37) % 1)) * reach;
+      const fall = (f.y + k * 0.31 + t * f.v * 1.4) % 1;
+      const y = top - fall * (top + 0.15);
+      const x = r * Math.cos(a), z = r * Math.sin(a);
+      const rx = x * cos + z * sin, rz = z * cos - x * sin;
+      const ty = y * tc - rz * ts, d = y * ts + rz * tc;
+      const zoom = S * 0.68 / (1 - d * 0.22);
+      const col = Math.floor((W * 0.5 + rx * zoom) / CW);
+      const row = Math.floor((GY - ty * zoom) / CH);
+      if (col < 0 || row < 0 || col >= NC || row >= ROWS) continue;
+      const n = row * NC + col;
+      if (d <= depth[n]) continue;                   // hidden behind the tree
+      depth[n] = d;
+      const near = clamp(0.5 + rz / (reach * 2));    // 0 = far, 1 = close
+      chars[n] = near > 0.75 ? "*" : near > 0.45 ? "+" : ".";
+      cols[n] = rgb([0.78, 0.85, 1], 0.35 + 0.65 * near);
+    }
+  });
+}
+
+// 8. a five-pointed star with pulsing rays
+function drawStar(t) {
+  const age = t - T_STAR;
+  const zoom = S * 0.68 / (1 - Y1 * Math.sin(0.14) * 0.22);
+  const cx = W * 0.5, cy = GY - Y1 * Math.cos(0.14) * zoom;
+  const R = CH * 2.8 * backOut(age / 0.5);
+  const k = clamp(age / 1.2);                      // one slow fade, white to gold
+  const colour = rgb(WHITE.map((v, i) => v + (GOLD[i] - v) * k));
+
+  const corners = [];
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + i * Math.PI / 5, r = i % 2 ? R * 0.48 : R;
+    corners.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
+  }
+  const inside = (x, y) => corners.reduce((hit, [ax, ay], i) => {
+    const [bx, by] = corners[(i + 9) % 10];
+    const crosses = (ay > y) !== (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax;
+    return crosses ? !hit : hit;
+  }, false);
+
+  // rays, skipping the ones that point down into the tree
+  for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4, dx = Math.cos(a), dy = Math.sin(a);
+    if (dy > 0.1) continue;
+    const ch = ["-", "\\", "|", "/"][i % 4];
+    const end = R * (1.8 + 0.4 * Math.sin(t * 3 + i * 1.7));
+    for (let r = R * 1.2; r < end; r += CW) {
+      put(Math.floor((cx + dx * r) / CW), Math.floor((cy + dy * r) / CH), ch,
+        rgb(GOLD, 0.8));
+    }
+  }
+
+  for (let row = Math.floor((cy - R) / CH); row <= (cy + R) / CH; row++) {
+    for (let col = Math.floor((cx - R) / CW); col <= (cx + R) / CW; col++) {
+      const x = (col + 0.5) * CW, y = (row + 0.5) * CH;
+      if (inside(x, y)) put(col, row, Math.hypot(x - cx, y - cy) < R * 0.3 ? "@" : "#", colour);
+    }
+  }
+}
+
+// 9. the greeting, typed out
+function drawMessage(t) {
+  const text = MESSAGE.split("").join(" ");
+  const row = Math.floor((GY + S * 0.08) / CH);
+  const start = Math.floor((NC - text.length) / 2);
+  const typed = Math.floor((t - T_MSG) * 16);
+  const palette = [RED, GOLD, BRIGHT];
+  for (let i = 0; i < Math.min(typed, text.length); i++) {
+    const pulse = 0.88 + 0.12 * Math.sin(t * 2.5 - i * 0.3);
+    put(start + i, row, text[i].trim(), rgb(palette[Math.floor(i / 2) % 3], pulse));
+  }
+}
+
+function paint() {
+  ctx.clearRect(0, 0, W, H);
+  ctx.font = (CW * 1.6) + 'px ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace';
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  letters = 0;
+  for (let i = 0; i < chars.length; i++) {
+    if (!chars[i]) continue;
+    letters++;
+    ctx.fillStyle = cols[i];
+    ctx.fillText(chars[i], (i % NC + 0.5) * CW, (Math.floor(i / NC) + 0.5) * CH);
+  }
+  gtx.clearRect(0, 0, glow.width, glow.height);
+  gtx.drawImage(cv, 0, 0, glow.width, glow.height);
+}
+
+const escapeHtml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+
+// ===== clock and controls =====
+const query = new URLSearchParams(location.search).get("t");
+const frozen = query !== null && !isNaN(parseFloat(query));
+let time = frozen ? Math.max(0, parseFloat(query)) : 0;
+let paused = frozen, last = null;
+
+function frame(now) {
+  const dt = last === null ? 0 : (now - last) / 1000;
+  last = now;
+  if (!paused) time += Math.min(dt, 0.1);
+
+  render(time);
+
+  const degrees = ((time * SPIN + yaw) * 180 / Math.PI % 360 + 360) % 360;
+  $("hud").innerHTML = '<span id="handle">' + escapeHtml(HANDLE) + "</span>\n"
+    + "rotation " + degrees.toFixed(2) + "°   lights " + lit + "\n"
+    + "letters " + letters.toLocaleString("en-US");
+  requestAnimationFrame(frame);
+}
+
+function restart() {
+  time = 0;
+  paused = false;
+}
+
+addEventListener("keydown", (e) => {
+  if (e.code === "Space") {
+    e.preventDefault();
+    if (!e.repeat) paused = !paused;
+  } else if (e.key === "r" || e.key === "R") {
+    if (!e.ctrlKey && !e.metaKey) restart();
+  }
+});
+// drag to spin; a tap without dragging restarts
+let dragX = null, moved = 0;
+stage.addEventListener("pointerdown", (e) => {
+  dragX = e.clientX;
+  moved = 0;
+  stage.setPointerCapture(e.pointerId);
+});
+stage.addEventListener("pointermove", (e) => {
+  if (dragX === null) return;
+  const dx = e.clientX - dragX;
+  dragX = e.clientX;
+  moved += Math.abs(dx);
+  yaw += dx * 0.01;
+});
+stage.addEventListener("pointerup", () => {
+  if (dragX !== null && moved < 6) restart();
+  dragX = null;
+});
+stage.addEventListener("pointercancel", () => { dragX = null; });
+
+buildScene();
+new ResizeObserver(resize).observe(stage);
+resize();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
